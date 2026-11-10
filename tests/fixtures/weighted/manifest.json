@@ -1,0 +1,29 @@
+{
+  "id": "github_ci_fixture",
+  "description": "Deterministic native fixture for experimental GitHub integration.",
+  "facade": "app:app",
+  "artifacts": [
+    {
+      "id": "core:core",
+      "kind": "static_lib",
+      "name": "fixture_core",
+      "root": "core",
+      "owns": ["include", "src"]
+    },
+    {
+      "id": "app:app",
+      "kind": "exe",
+      "name": "github_ci_fixture",
+      "root": "app",
+      "dependencies": ["core:core"]
+    },
+    {
+      "id": "functional_tests:tests",
+      "kind": "exe",
+      "name": "fixture_functional_tests",
+      "root": "core",
+      "entry": "tests/functional_tests.cpp",
+      "dependencies": ["core:core"]
+    }
+  ]
+}
