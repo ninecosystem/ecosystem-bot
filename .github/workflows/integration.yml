@@ -45,7 +45,7 @@ jobs:
             clang-23 clang-format-23 clang-tidy-23 llvm-23 llvm-23-dev libclang-23-dev \
             libclang-rt-23-dev cmake make ninja-build libcxxopts-dev nlohmann-json3.12-dev \
             libssl-dev qt6-base-dev gnu-coreutils libgtest-dev libbenchmark-dev libopencv-dev \
-            binutils gzip doxygen graphviz python3-venv
+            binutils gzip doxygen graphviz python3-venv ffmpeg poppler-utils
           node --version
 
       - name: Build both actors and test the installed template tree
