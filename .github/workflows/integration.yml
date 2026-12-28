@@ -1,0 +1,116 @@
+name: Standalone integration
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      ECOSYSTEM_GPG_KEY: ''
+      DEV_BUILD: .ecosystem/build/project/desktop/debug/default
+    steps:
+      - name: Check out Bot
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: ecosystem-bot
+          persist-credentials: false
+      - name: Check out the native SDK and test host
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ninecosystem/ecosystem
+          ref: 3bfc033d98f66dc8b5676cd92b4467e3a592794c
+          path: ecosystem
+          persist-credentials: false
+      - name: Check out the independent release planner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ninecosystem/ecosystem-release
+          ref: b758bc5f93cb427ba87580dc03782d476395ca11
+          path: ecosystem-release
+          persist-credentials: false
+
+      - name: Install build and integration dependencies
+        run: |
+          bash ecosystem-bot/reusable/scripts/llvm_apt.sh "$RUNNER_TEMP" \
+            clang-23 clang-format-23 clang-tidy-23 llvm-23 llvm-23-dev libclang-23-dev \
+            libclang-rt-23-dev cmake make ninja-build libcxxopts-dev nlohmann-json3.12-dev \
+            libssl-dev qt6-base-dev gnu-coreutils libgtest-dev libbenchmark-dev libopencv-dev \
+            binutils gzip doxygen graphviz python3-venv
+          node --version
+
+      - name: Build both actors and test the installed template tree
+        working-directory: ecosystem
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-O0
+          cmake --build build
+          ./build/marx sync
+          git diff --exit-code
+          ./build/marx build debug
+          cmake -S .ecosystem/source -B "$DEV_BUILD" -DECOSYSTEM_PROJECT_ROOT="$PWD" -DECOSYSTEM_BUILD_TESTS=ON
+          cmake --build "$DEV_BUILD"
+          cmake --install "$DEV_BUILD" --prefix "$RUNNER_TEMP/tools"
+          diff -qr assets/templates "$RUNNER_TEMP/tools/share/ecosystem/templates"
+          "$RUNNER_TEMP/tools/bin/engels" check repo
+          {
+            echo "ECOSYSTEM_TEST_SOURCE=$PWD"
+            echo "ENGELS_BINARY=$RUNNER_TEMP/tools/bin/engels"
+            echo "MARX_BINARY=$RUNNER_TEMP/tools/bin/marx"
+            echo "ECOSYSTEM_TEST_HOST=$PWD/$DEV_BUILD/core__core__tests"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify action sources, installer, bundle and workflow contracts
+        working-directory: ecosystem-bot
+        run: |
+          node tooling/deploy.cjs check "$ECOSYSTEM_TEST_SOURCE"
+          npm test -- "$ECOSYSTEM_TEST_SOURCE" "$ENGELS_BINARY"
+          node --test tests/{installer,thin,reusable,bundle_scripts}_tests.cjs
+          for project in ../ecosystem ../ecosystem-release; do
+            ref=$(sed -n 's/^    uses: \(ninecosystem\/ecosystem-bot\/.*@.*\)$/\1/p' "$project/.github/workflows/ecosystem.yml")
+            node tooling/thin.cjs check "$project" "$ENGELS_BINARY" --workflow "$ref"
+          done
+
+      - name: Consume a relocated CMake SDK
+        working-directory: ecosystem-bot
+        run: |
+          (
+            cd tests/fixtures/sdk
+            "$MARX_BINARY" sync
+            "$ENGELS_BINARY" check ci
+            cmake --install "$DEV_BUILD" --prefix "$RUNNER_TEMP/sdk"
+          )
+          mv "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/relocated"
+          cmake -S tests/sdk-consumer -B "$RUNNER_TEMP/client" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/relocated"
+          cmake --build "$RUNNER_TEMP/client"
+          ctest --test-dir "$RUNNER_TEMP/client" --output-on-failure --no-tests=error
+
+      - name: Verify installed planner and live product handoffs
+        working-directory: ecosystem-release
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          cmake --install build --prefix "$RUNNER_TEMP/release"
+          planner="$RUNNER_TEMP/release/bin/ecosystem-release"
+          "$ECOSYSTEM_TEST_HOST" --release-planner "$planner"
+          "$ECOSYSTEM_TEST_HOST" --verified-prepared-planner "$planner"
+          python3 assets/dataset/test/prepare_engels_fixtures.py \
+            --ecosystem-binaries "$ECOSYSTEM_TEST_SOURCE/$DEV_BUILD" \
+            --templates "$RUNNER_TEMP/tools/share/ecosystem/templates" --work "$RUNNER_TEMP/live"
+          for suite in verifier staging runtime relocation package; do
+            python3 -B "assets/dataset/test/${suite}_cli.py" "$planner" "$RUNNER_TEMP/$suite" "$RUNNER_TEMP/live/fixtures.json"
+          done
+
+      - name: Run the native documentation pipeline on self-contained fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sphinx"
+          "$RUNNER_TEMP/sphinx/bin/pip" install sphinx breathe myst-parser sphinx-rtd-theme
+          PATH="$RUNNER_TEMP/sphinx/bin:$PATH" "$ECOSYSTEM_TEST_HOST" --sphinx-integration
