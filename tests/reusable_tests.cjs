@@ -95,3 +95,36 @@ test('bundle scripts compile and describe/verify agree on the schema', () => {
   const r = spawnSync('bash', ['-n', path.join(scripts, 'llvm_apt.sh')], {encoding: 'utf8'});
   assert.equal(r.status, 0, r.stderr);
 });
+
+test('LLVM setup streams package diagnostics and propagates install failures', {skip: process.platform !== 'linux'}, t => {
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'llvm-setup-'));
+  t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+  const stub = (name, body) => fs.writeFileSync(path.join(temp, name), '#!/bin/bash\nset -eu\n' + body, {mode: 0o755});
+  stub('sudo', `case "$1" in
+    env) echo "$*" >> "$RUNNER_TEMP/commands"
+         if [[ "$*" == *"test-sdk"* ]]; then
+           echo "download test-sdk"
+           echo "package unavailable" >&2
+           printf 'line %s\\n' 1 2 3
+           exit 100
+         fi ;;
+    install) ;;
+    tee) cat >/dev/null ;;
+    *) exit 91 ;;
+  esac`);
+  stub('curl', 'exit 0');
+  stub('gpg', 'echo "fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:"');
+  const r = spawnSync('bash', [path.join(scripts, 'llvm_apt.sh'), temp, 'test-sdk'], {
+    env: {PATH: temp + ':/usr/bin:/bin', VERSION_CODENAME: 'test', RUNNER_TEMP: temp}, encoding: 'utf8',
+  });
+  assert.equal(r.status, 100, r.stderr);
+  assert.match(r.stdout, /download test-sdk\npackage unavailable/);
+  assert.equal(fs.readFileSync(path.join(temp, 'apt.log'), 'utf8'), r.stdout);
+  const commands = fs.readFileSync(path.join(temp, 'commands'), 'utf8').trim().split('\n');
+  assert.equal(commands.length, 4);
+  for (const command of commands) {
+    assert.match(command, /DEBIAN_FRONTEND=noninteractive apt-get /);
+    assert.match(command, /Acquire::Retries=3/);
+    assert.match(command, /Acquire::https::Timeout=30/);
+  }
+});

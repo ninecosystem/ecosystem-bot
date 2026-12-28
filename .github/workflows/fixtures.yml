@@ -19,7 +19,7 @@ jobs:
     with:
       source-sha: ${{ github.event.pull_request.head.sha || github.sha }}
       tool-repository: ninecosystem/ecosystem
-      tool-sha: 3bfc033d98f66dc8b5676cd92b4467e3a592794c
+      tool-sha: 1e4d675ceb6313257b4a4f2be6781d0cfc8d4e24
       failure-probe: ${{ inputs.failure_probe || 'none' }}
       consumers: >-
         [{"name":"weighted","path":"tests/fixtures/weighted","apt":"","red_probe":"sed -i 's/!= 42/!= 43/' core/tests/functional_tests.cpp"},

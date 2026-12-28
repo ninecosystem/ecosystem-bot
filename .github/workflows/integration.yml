@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: ninecosystem/ecosystem
-          ref: 3bfc033d98f66dc8b5676cd92b4467e3a592794c
+          ref: 1e4d675ceb6313257b4a4f2be6781d0cfc8d4e24
           path: ecosystem
           persist-credentials: false
       - name: Check out the independent release planner

@@ -6,16 +6,22 @@
 set -euo pipefail
 evidence=$1; shift
 . /etc/os-release
-sudo apt-get update -q
-sudo apt-get install -y -q --no-install-recommends curl ca-certificates gnupg
-curl -fsS https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+runner_apt() {
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get \
+    -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 "$@"
+}
+runner_apt update -q
+runner_apt install -y -q --no-install-recommends curl ca-certificates gnupg
+curl -fsS --connect-timeout 15 --max-time 60 --retry 3 \
+  https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
 fpr=$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | awk -F: '$1=="fpr"{print $10; exit}')
 test "$fpr" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 sudo install -m 0644 "$RUNNER_TEMP/llvm.asc" /usr/share/keyrings/bot-llvm.asc
 echo "deb [signed-by=/usr/share/keyrings/bot-llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" \
   | sudo tee /etc/apt/sources.list.d/bot-llvm.list
-sudo apt-get update -q
-sudo apt-get install -y -q --no-install-recommends "$@" 2>&1 | tee "$evidence/apt.log" | tail -n 3
+runner_apt update -q
+# Show progress and errors while the runner downloads the development SDKs.
+runner_apt install -y -q --no-install-recommends "$@" 2>&1 | tee "$evidence/apt.log"
 echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
 # A consumer may itself build the native tools. Resolve both SDKs from the
 # same LLVM installation if it requested development packages.
