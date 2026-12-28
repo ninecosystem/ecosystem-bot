@@ -17,3 +17,17 @@ echo "deb [signed-by=/usr/share/keyrings/bot-llvm.asc] https://apt.llvm.org/$VER
 sudo apt-get update -q
 sudo apt-get install -y -q --no-install-recommends "$@" 2>&1 | tee "$evidence/apt.log" | tail -n 3
 echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
+# A consumer may itself build the native tools. Resolve both SDKs from the
+# same LLVM installation if it requested development packages.
+llvm_dir="/usr/lib/llvm-23/lib/cmake/llvm"
+clang_dir="$(dirname "$llvm_dir")/clang"
+if [[ -f "$llvm_dir/LLVMConfig.cmake" && -f "$clang_dir/ClangConfig.cmake" ]]; then
+  printf 'LLVM_DIR=%s\nClang_DIR=%s\n' "$llvm_dir" "$clang_dir" >> "$GITHUB_ENV"
+fi
+# Ubuntu runners with a second coreutils implementation expose GNU timeout
+# under a prefixed name. Android process tests require GNU signal handling.
+if command -v gnutimeout >/dev/null; then
+  mkdir -p "$RUNNER_TEMP/gnu"
+  ln -s "$(command -v gnutimeout)" "$RUNNER_TEMP/gnu/timeout"
+  echo "$RUNNER_TEMP/gnu" >> "$GITHUB_PATH"
+fi

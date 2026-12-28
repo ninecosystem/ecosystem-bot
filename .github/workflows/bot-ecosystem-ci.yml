@@ -150,8 +150,6 @@ jobs:
           bash "$BOT/llvm_apt.sh" "$EVIDENCE" \
             clang-23 llvm-23 llvm-23-dev libclang-23-dev libclang-rt-23-dev cmake make ninja-build \
             libcxxopts-dev nlohmann-json3.12-dev ccache
-          echo "LLVM_DIR=$(llvm-config-23 --cmakedir)" >> "$GITHUB_ENV"
-          echo "Clang_DIR=$(dirname "$(llvm-config-23 --cmakedir)")/clang" >> "$GITHUB_ENV"
           # Compiler cache only accelerates the producer's own compilation of the
           # checked-out tool source; it never substitutes for the built bundle.
           {
