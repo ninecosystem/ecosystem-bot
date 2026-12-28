@@ -1,0 +1,26 @@
+name: Native fixtures
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      failure_probe:
+        type: choice
+        default: none
+        options: [none, tampered-bundle, foreign-source, red-check]
+permissions: {}
+jobs:
+  ecosystem:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: ./.github/workflows/bot-ecosystem-ci.yml
+    with:
+      source-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      tool-repository: ninecosystem/ecosystem
+      tool-sha: cd2d68a38462490109d73e607cb5c8da33428648
+      failure-probe: ${{ inputs.failure_probe || 'none' }}
+      consumers: >-
+        [{"name":"weighted","path":"tests/fixtures/weighted","apt":"","red_probe":"sed -i 's/!= 42/!= 43/' core/tests/functional_tests.cpp"},
+         {"name":"sdk","path":"tests/fixtures/sdk","apt":"","red_probe":"sed -i 's/-unit/unit/' core/tests/check.cpp"}]

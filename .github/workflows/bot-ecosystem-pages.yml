@@ -1,0 +1,38 @@
+# A thin caller adds this as a second job, needing its ecosystem-ci.yml job, and
+# grants Pages and OIDC permissions to that job alone. It deploys the Pages
+# artifact that ecosystem-ci.yml's documentation job uploaded in the same run,
+# and only for a push of the default-branch tip.
+name: Bot ecosystem Pages
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        description: Exact revision whose documentation the same run built
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Deploy GitHub Pages
+    if: >-
+      ${{ github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          inputs.source-sha == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages-deploy-${{ github.repository }}
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

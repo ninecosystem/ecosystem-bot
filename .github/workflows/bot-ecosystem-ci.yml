@@ -1,0 +1,623 @@
+# One producer job asks Ecosystem for its complete product (`marx prerelease`)
+# and turns the public handoff into one tool prefix. Consumer and CodeQL jobs
+# acquire it in the same run, verify identity/integrity/runtime compatibility
+# against producer job outputs (never against downloaded bytes alone), then
+# invoke only public Marx/Engels commands on their own project. Bot scripts are
+# fetched at this workflow's own revision (job.workflow_sha), never from the
+# checked-out consumer source. Bot orchestrates; native policy stays in Ecosystem.
+name: Bot ecosystem CI
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        description: Exact 40-character revision of the consumer projects
+        required: true
+        type: string
+      tool-sha:
+        description: >-
+          Exact 40-character revision of the Ecosystem tool source in this repository
+          (defaults to source-sha; consumers verify the bundle was built from it)
+        type: string
+        default: ''
+      tool-repository:
+        description: >-
+          OWNER/REPO holding the Ecosystem tool source (defaults to the calling
+          repository, where tool-sha then defaults to source-sha); a standalone client
+          names the Ecosystem repository and an exact tool-sha
+        type: string
+        default: ''
+      ecosystem-path:
+        description: Relative path of the Ecosystem tool source inside the checkout
+        type: string
+        default: .
+      bot-path:
+        description: Relative path of the Bot inside the reusable workflow's repository
+        type: string
+        default: .
+      consumers:
+        description: >-
+          JSON array of {"name", "path", "apt", "red_probe"}; path is relative to the
+          checkout, apt is a space-separated list of extra Ubuntu packages, red_probe a
+          shell command that deliberately breaks the consumer for the red-check probe.
+        required: true
+        type: string
+      runner:
+        description: Runner label shared by producer and consumers (ABI envelope)
+        type: string
+        default: ubuntu-26.04
+      failure-probe:
+        description: none | tampered-bundle | foreign-source | red-check
+        type: string
+        default: none
+      codeql-upload:
+        description: >-
+          always (upload SARIF to code scanning) or never (repositories without code
+          scanning: the analysis still has to complete and its SARIF is kept as evidence)
+        type: string
+        default: always
+      pages:
+        description: >-
+          Build the first consumer's documentation with Engels after its checks pass and
+          upload it as this run's Pages artifact (deployment: bot-ecosystem-pages.yml)
+        type: boolean
+        default: false
+      sphinx-theme:
+        description: Sphinx theme module and pip package, as MODULE=PACKAGE
+        type: string
+        default: sphinx_rtd_theme=sphinx-rtd-theme
+    outputs:
+      bundle-sha256:
+        description: Digest of the producer's tool archive
+        value: ${{ jobs.toolchain.outputs.bundle-sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  toolchain:
+    name: Produce Ecosystem prefix
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      bundle-sha256: ${{ steps.bundle.outputs.bundle-sha256 }}
+      descriptor-sha256: ${{ steps.bundle.outputs.descriptor-sha256 }}
+      artifact: ${{ steps.bundle.outputs.artifact }}
+    env:
+      TOOL_SHA: ${{ inputs.tool-sha || inputs.source-sha }}
+      TOOL_REPOSITORY: ${{ inputs.tool-repository || github.repository }}
+      TOOL_REPOSITORY_INPUT: ${{ inputs.tool-repository }}
+      TOOL_SHA_INPUT: ${{ inputs.tool-sha }}
+      ECOSYSTEM_PATH: ${{ inputs.ecosystem-path }}
+      CONSUMERS: ${{ inputs.consumers }}
+      FAILURE_PROBE: ${{ inputs.failure-probe }}
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - name: Validate caller inputs
+        run: |
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "BOT=$RUNNER_TEMP/bot" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          [[ "$TOOL_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::source-sha/tool-sha must be 40 hex characters'; exit 1; }
+          [[ "$TOOL_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo '::error::invalid tool-repository'; exit 1; }
+          if [ -n "$TOOL_REPOSITORY_INPUT" ] && [ -z "$TOOL_SHA_INPUT" ]; then
+            echo '::error::a separate tool-repository needs an exact tool-sha'; exit 1
+          fi
+          case "$FAILURE_PROBE" in none|tampered-bundle|foreign-source|red-check) ;; *) echo "::error::unknown failure-probe $FAILURE_PROBE"; exit 1 ;; esac
+          python3 - <<'PY'
+          import json, os, re
+          consumers = json.loads(os.environ["CONSUMERS"])
+          assert isinstance(consumers, list) and consumers, "consumers must be a non-empty JSON array"
+          for c in consumers:
+              assert set(c) <= {"name", "path", "apt", "red_probe"}, c
+              assert re.fullmatch(r"[a-z][a-z0-9-]*", c["name"]), c["name"]
+              assert not c["path"].startswith("/") and ".." not in c["path"].split("/"), c["path"]
+              assert re.fullmatch(r"[a-z0-9+.\- ]*", c.get("apt", "")), c.get("apt")
+          print(f"{len(consumers)} consumer(s)")
+          PY
+
+      - name: Checkout exact tool source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ inputs.tool-repository || github.repository }}
+          ref: ${{ inputs.tool-sha || inputs.source-sha }}
+          persist-credentials: false
+
+      - name: Fetch Bot scripts at the reusable workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .bot-scripts
+          sparse-checkout: ${{ inputs.bot-path == '.' && 'reusable/scripts' || format('{0}/reusable/scripts', inputs.bot-path) }}
+          persist-credentials: false
+
+      - name: Install LLVM 23 build toolchain
+        env:
+          BOT_PATH: ${{ inputs.bot-path }}
+        run: |
+          start=$(date +%s)
+          mv ".bot-scripts/$BOT_PATH/reusable/scripts" "$BOT" && rm -rf .bot-scripts
+          test "$(git rev-parse HEAD)" = "$TOOL_SHA"
+          test -z "$(git status --porcelain)"
+          bash "$BOT/llvm_apt.sh" "$EVIDENCE" \
+            clang-23 llvm-23 llvm-23-dev libclang-23-dev libclang-rt-23-dev cmake make ninja-build \
+            libcxxopts-dev nlohmann-json3.12-dev ccache
+          echo "LLVM_DIR=$(llvm-config-23 --cmakedir)" >> "$GITHUB_ENV"
+          echo "Clang_DIR=$(dirname "$(llvm-config-23 --cmakedir)")/clang" >> "$GITHUB_ENV"
+          # Compiler cache only accelerates the producer's own compilation of the
+          # checked-out tool source; it never substitutes for the built bundle.
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo 'CCACHE_COMPILERCHECK=content'
+            echo 'CCACHE_NODIRECT=1'
+            echo 'CCACHE_MAXSIZE=400M'
+            echo 'CMAKE_C_COMPILER_LAUNCHER=ccache'
+            echo 'CMAKE_CXX_COMPILER_LAUNCHER=ccache'
+          } >> "$GITHUB_ENV"
+          echo "prerequisites $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Restore producer compiler cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: bot-prefix-ccache-v1-${{ inputs.runner }}-${{ env.TOOL_SHA }}-${{ github.run_id }}
+          restore-keys: bot-prefix-ccache-v1-${{ inputs.runner }}-
+
+      - name: Bootstrap Marx and prepare the complete product
+        run: |
+          start=$(date +%s)
+          build="$RUNNER_TEMP/ecosystem-bootstrap"
+          ccache --zero-stats > /dev/null
+          cmake -S "$ECOSYSTEM_PATH" -B "$build" -DCMAKE_BUILD_TYPE=Release 2>&1 | tee "$EVIDENCE/configure.log" | tail -n 3
+          cmake --build "$build" 2>&1 | tee "$EVIDENCE/marx-build.log" | tail -n 3
+          # One public native command decides and stages the complete product.
+          ( cd "$ECOSYSTEM_PATH" && "$build/marx" prerelease ) > "$EVIDENCE/prerelease.log" 2>&1 \
+            || { tail -n 60 "$EVIDENCE/prerelease.log"; exit 1; }
+          tail -n 5 "$EVIDENCE/prerelease.log"
+          summary=$(sed -n 's/^prerelease summary: //p' "$EVIDENCE/prerelease.log" | tail -n 1)
+          test -n "$summary" || { echo '::error::marx prerelease did not name its attempt summary'; exit 1; }
+          cp "$ECOSYSTEM_PATH/$summary" "$EVIDENCE/prerelease-summary.json"
+          echo "PRERELEASE_SUMMARY=$summary" >> "$GITHUB_ENV"
+          ccache --show-stats | tee "$EVIDENCE/ccache.log"
+          echo "build $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Save producer compiler cache
+        if: ${{ github.event_name != 'pull_request' }}
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: bot-prefix-ccache-v1-${{ inputs.runner }}-${{ env.TOOL_SHA }}-${{ github.run_id }}
+
+      - name: Materialize the prefix from the prepared handoff
+        run: |
+          start=$(date +%s)
+          prefix="$RUNNER_TEMP/ecosystem-prefix"
+          python3 -I "$BOT/prefix_from_prerelease.py" "$ECOSYSTEM_PATH" "$PRERELEASE_SUMMARY" "$prefix" | tee "$EVIDENCE/prefix.log"
+          for actor in marx engels; do test -x "$prefix/bin/$actor" || { echo "::error::prefix lacks bin/$actor"; exit 1; }; done
+          test -d "$prefix/share/ecosystem/templates" || { echo '::error::prefix lacks its template bundle'; exit 1; }
+          diff -qr "$ECOSYSTEM_PATH/assets/templates" "$prefix/share/ecosystem/templates" > "$EVIDENCE/template-parity.log" \
+            || { echo '::error::installed templates differ from the source tree'; head -n 20 "$EVIDENCE/template-parity.log"; exit 1; }
+          env -u ECOSYSTEM_TEMPLATE_ROOT "$prefix/bin/engels" report toolchains --json > "$EVIDENCE/producer-toolchains.json" || true
+          echo "PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "install $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Describe, archive and digest the bundle
+        id: bundle
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          start=$(date +%s)
+          out="$RUNNER_TEMP/bundle-out"
+          python3 -I "$BOT/bundle_describe.py" "$PREFIX" "$out"
+          if [ "$FAILURE_PROBE" = tampered-bundle ]; then
+            printf 'tampered after digest\n' >> "$out/prefix.tar.gz"
+            echo '::warning::failure probe: archive modified after its digest was published'
+          fi
+          echo "artifact=ecosystem-prefix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          cp "$out/descriptor.json" "$EVIDENCE/descriptor.json"
+          ls -l "$out" | tee -a "$EVIDENCE/bundle.log"
+          echo "bundle $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Hand the bundle to consumers (same run)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: ${{ runner.temp }}/bundle-out/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Producer summary
+        if: ${{ always() }}
+        env:
+          BUNDLE_SHA: ${{ steps.bundle.outputs.bundle-sha256 }}
+        run: |
+          {
+            echo '### Producer'
+            echo "- tool source: \`$TOOL_SHA\`; workflow: \`${{ github.workflow_ref }}\` at \`${{ github.workflow_sha }}\`"
+            echo "- bundle sha256: \`${BUNDLE_SHA:-none}\`; probe: \`$FAILURE_PROBE\`"
+            echo '- phase seconds:'
+            sed 's/^/  - /' "$EVIDENCE/timings.tsv" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload producer evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-producer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+
+  consumer:
+    name: Consume prefix (${{ matrix.consumer.name }})
+    needs: toolchain
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ${{ fromJSON(inputs.consumers) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: ${{ inputs.source-sha }}
+      TOOL_SHA: ${{ inputs.tool-sha || inputs.source-sha }}
+      TOOL_REPOSITORY: ${{ inputs.tool-repository || github.repository }}
+      FAILURE_PROBE: ${{ inputs.failure-probe }}
+      CONSUMER_NAME: ${{ matrix.consumer.name }}
+      CONSUMER_PATH: ${{ matrix.consumer.path }}
+      CONSUMER_APT: ${{ matrix.consumer.apt }}
+      RED_PROBE: ${{ matrix.consumer.red_probe }}
+      EXPECTED_BUNDLE_SHA: ${{ needs.toolchain.outputs.bundle-sha256 }}
+      EXPECTED_DESCRIPTOR_SHA: ${{ needs.toolchain.outputs.descriptor-sha256 }}
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - name: Prepare evidence
+        run: |
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "BOT=$RUNNER_TEMP/bot" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          [[ "$EXPECTED_BUNDLE_SHA" =~ ^[0-9a-f]{64}$ && "$EXPECTED_DESCRIPTOR_SHA" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo '::error::producer did not publish bundle digests'; exit 1; }
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::source-sha must be 40 hex characters'; exit 1; }
+
+      - name: Checkout exact consumer source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source-sha }}
+          persist-credentials: false
+
+      - name: Fetch Bot scripts at the reusable workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .bot-scripts
+          sparse-checkout: ${{ inputs.bot-path == '.' && 'reusable/scripts' || format('{0}/reusable/scripts', inputs.bot-path) }}
+          persist-credentials: false
+
+      - name: Install runtime toolchain and consumer packages
+        env:
+          BOT_PATH: ${{ inputs.bot-path }}
+        run: |
+          start=$(date +%s)
+          mv ".bot-scripts/$BOT_PATH/reusable/scripts" "$BOT" && rm -rf .bot-scripts
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          # Runtime closure of the actors plus the tools their checks invoke;
+          # no LLVM/Clang development SDK is needed to consume a built prefix.
+          # shellcheck disable=SC2086
+          bash "$BOT/llvm_apt.sh" "$EVIDENCE" \
+            clang-23 clang-format-23 clang-tidy-23 llvm-23 libclang1-23 cmake make ninja-build $CONSUMER_APT
+          echo "prerequisites $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Acquire bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/bundle-in
+
+      - name: Verify provenance, integrity and runtime envelope; extract
+        id: verify
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          start=$(date +%s)
+          expected_source="$TOOL_SHA"
+          if [ "$FAILURE_PROBE" = foreign-source ]; then
+            expected_source=$(printf '%s' "$TOOL_SHA" | tr '0-9a-f' '1-9a-f0')
+            echo "::warning::failure probe: expecting foreign source $expected_source"
+          fi
+          python3 -I "$BOT/bundle_verify.py" "$RUNNER_TEMP/bundle-in" "$RUNNER_TEMP/ecosystem-tool" "$expected_source"
+          echo "$RUNNER_TEMP/ecosystem-tool/bin" >> "$GITHUB_PATH"
+          echo "verify $(( $(date +%s) - start ))" >> "$EVIDENCE/timings.tsv"
+
+      - name: Native checks through installed public commands
+        working-directory: ${{ matrix.consumer.path }}
+        run: |
+          unset ECOSYSTEM_TEMPLATE_ROOT
+          test "$(command -v engels)" = "$RUNNER_TEMP/ecosystem-tool/bin/engels"
+          test "$(command -v marx)" = "$RUNNER_TEMP/ecosystem-tool/bin/marx"
+          phase() {
+            local name=$1; shift
+            local start=$(date +%s) status=0
+            echo "::group::$name"
+            "$@" > >(tee "$EVIDENCE/$name.log") 2>&1 || status=$?
+            echo "::endgroup::"
+            printf '%s %s %s\n' "$name" "$(( $(date +%s) - start ))" "$status" >> "$EVIDENCE/phases.tsv"
+            if [ "$status" != 0 ]; then echo "::error::$CONSUMER_NAME: $name exited $status"; exit "$status"; fi
+          }
+          phase matrix engels report matrix --json
+          phase sync marx sync
+          phase freshness git diff --exit-code -- .
+          phase repo engels check repo
+          if [ "$FAILURE_PROBE" = red-check ]; then
+            test -n "$RED_PROBE" || { echo "::error::$CONSUMER_NAME declares no red_probe"; exit 1; }
+            echo "::warning::failure probe: $RED_PROBE"
+            bash -c "$RED_PROBE"
+          fi
+          phase ci engels check ci
+
+      - name: Consumer summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Consumer \`$CONSUMER_NAME\` (\`$CONSUMER_PATH\`)"
+            echo "- expected bundle: \`$EXPECTED_BUNDLE_SHA\`; verification: \`${{ steps.verify.outcome }}\`; probe: \`$FAILURE_PROBE\`"
+            echo '- setup seconds:'
+            sed 's/^/  - /' "$EVIDENCE/timings.tsv" 2>/dev/null || true
+            echo '- native phases (name seconds exit):'
+            sed 's/^/  - /' "$EVIDENCE/phases.tsv" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$CONSUMER_PATH/.ecosystem/reports" ]; then cp -r "$CONSUMER_PATH/.ecosystem/reports" "$EVIDENCE/native-reports"; fi
+
+      - name: Upload consumer evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-${{ matrix.consumer.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+
+  # CodeQL runs beside the native checks on the same verified prefix. It is the
+  # only job that may upload results, so it alone asks for security-events.
+  codeql:
+    name: CodeQL (${{ matrix.consumer.name }})
+    needs: toolchain
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ${{ fromJSON(inputs.consumers) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: ${{ inputs.source-sha }}
+      TOOL_SHA: ${{ inputs.tool-sha || inputs.source-sha }}
+      TOOL_REPOSITORY: ${{ inputs.tool-repository || github.repository }}
+      FAILURE_PROBE: ${{ inputs.failure-probe }}
+      CONSUMER_APT: ${{ matrix.consumer.apt }}
+      EXPECTED_BUNDLE_SHA: ${{ needs.toolchain.outputs.bundle-sha256 }}
+      EXPECTED_DESCRIPTOR_SHA: ${{ needs.toolchain.outputs.descriptor-sha256 }}
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      CCACHE_DISABLE: '1'
+    steps:
+      - name: Prepare
+        run: |
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "BOT=$RUNNER_TEMP/bot" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          [[ "$EXPECTED_BUNDLE_SHA" =~ ^[0-9a-f]{64}$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo '::error::missing producer digests or invalid source-sha'; exit 1; }
+
+      - name: Checkout exact consumer source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source-sha }}
+          persist-credentials: false
+
+      - name: Fetch Bot scripts at the reusable workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .bot-scripts
+          sparse-checkout: ${{ inputs.bot-path == '.' && 'reusable/scripts' || format('{0}/reusable/scripts', inputs.bot-path) }}
+          persist-credentials: false
+
+      - name: Install runtime toolchain and consumer packages
+        env:
+          BOT_PATH: ${{ inputs.bot-path }}
+        run: |
+          mv ".bot-scripts/$BOT_PATH/reusable/scripts" "$BOT" && rm -rf .bot-scripts
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          # shellcheck disable=SC2086
+          bash "$BOT/llvm_apt.sh" "$EVIDENCE" \
+            clang-23 llvm-23 libclang1-23 cmake make ninja-build $CONSUMER_APT
+
+      - name: Acquire bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/bundle-in
+
+      - name: Verify provenance, integrity and runtime envelope; extract
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          expected_source="$TOOL_SHA"
+          if [ "$FAILURE_PROBE" = foreign-source ]; then
+            expected_source=$(printf '%s' "$TOOL_SHA" | tr '0-9a-f' '1-9a-f0')
+          fi
+          python3 -I "$BOT/bundle_verify.py" "$RUNNER_TEMP/bundle-in" "$RUNNER_TEMP/ecosystem-tool" "$expected_source"
+          echo "$RUNNER_TEMP/ecosystem-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: c-cpp
+          build-mode: manual
+          source-root: ${{ matrix.consumer.path }}
+
+      - name: Build through Marx
+        working-directory: ${{ matrix.consumer.path }}
+        run: |
+          unset ECOSYSTEM_TEMPLATE_ROOT
+          marx build debug 2>&1 | tee "$EVIDENCE/codeql-build.log" | tail -n 20
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /consumer:${{ matrix.consumer.name }}
+          # A fork pull request gets a read-only token: analyze, keep SARIF, never upload.
+          upload: ${{ (inputs.codeql-upload == 'never' || github.event.pull_request.head.repo.fork) && 'never' || 'always' }}
+          output: ${{ runner.temp }}/evidence/sarif
+
+      - name: Summarize CodeQL results
+        env:
+          CONSUMER_NAME: ${{ matrix.consumer.name }}
+          CODEQL_UPLOAD: ${{ (inputs.codeql-upload == 'never' || github.event.pull_request.head.repo.fork) && 'never' || 'always' }}
+        run: |
+          python3 -I - "$EVIDENCE/sarif" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          from pathlib import Path
+          files = sorted(Path(sys.argv[1]).glob("*.sarif"))
+          if not files:
+              print("::error::CodeQL produced no SARIF"); raise SystemExit(1)
+          results = [r for f in files for run in json.loads(f.read_text())["runs"] for r in run.get("results", [])]
+          levels = {}
+          for r in results:
+              levels[r.get("level", "warning")] = levels.get(r.get("level", "warning"), 0) + 1
+          print(f"### CodeQL `{os.environ['CONSUMER_NAME']}`: {len(results)} result(s) {levels or ''}; upload: `{os.environ['CODEQL_UPLOAD']}`")
+          PY
+
+      - name: Upload CodeQL evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-codeql-${{ matrix.consumer.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+
+  # Documentation is built only from a revision whose native checks passed in
+  # this run, by the same verified tool prefix. Deployment is a separate reusable
+  # workflow (bot-ecosystem-pages.yml) that the caller adds only when it publishes
+  # Pages, so no other caller has to grant Pages or OIDC permissions.
+  docs:
+    name: Documentation
+    needs: [toolchain, consumer]
+    if: ${{ inputs.pages }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: ${{ inputs.source-sha }}
+      TOOL_SHA: ${{ inputs.tool-sha || inputs.source-sha }}
+      TOOL_REPOSITORY: ${{ inputs.tool-repository || github.repository }}
+      FAILURE_PROBE: ${{ inputs.failure-probe }}
+      CONSUMER_PATH: ${{ fromJSON(inputs.consumers)[0].path }}
+      CONSUMER_APT: ${{ fromJSON(inputs.consumers)[0].apt }}
+      SPHINX_THEME: ${{ inputs.sphinx-theme }}
+      EXPECTED_BUNDLE_SHA: ${{ needs.toolchain.outputs.bundle-sha256 }}
+      EXPECTED_DESCRIPTOR_SHA: ${{ needs.toolchain.outputs.descriptor-sha256 }}
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - name: Prepare
+        run: |
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "BOT=$RUNNER_TEMP/bot" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          [[ "$SPHINX_THEME" =~ ^[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+$ ]] || { echo '::error::sphinx-theme must be MODULE=PACKAGE'; exit 1; }
+
+      - name: Checkout exact consumer source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source-sha }}
+          persist-credentials: false
+
+      - name: Fetch Bot scripts at the reusable workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .bot-scripts
+          sparse-checkout: ${{ inputs.bot-path == '.' && 'reusable/scripts' || format('{0}/reusable/scripts', inputs.bot-path) }}
+          persist-credentials: false
+
+      - name: Install runtime toolchain and documentation tools
+        env:
+          BOT_PATH: ${{ inputs.bot-path }}
+        run: |
+          mv ".bot-scripts/$BOT_PATH/reusable/scripts" "$BOT" && rm -rf .bot-scripts
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          # shellcheck disable=SC2086
+          bash "$BOT/llvm_apt.sh" "$EVIDENCE" \
+            clang-23 llvm-23 libclang1-23 cmake make ninja-build doxygen graphviz python3-venv $CONSUMER_APT
+          python3 -m venv "$RUNNER_TEMP/docs-env"
+          "$RUNNER_TEMP/docs-env/bin/pip" install -q sphinx breathe myst-parser "${SPHINX_THEME#*=}"
+          echo "$RUNNER_TEMP/docs-env/bin" >> "$GITHUB_PATH"
+
+      - name: Acquire bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/bundle-in
+
+      - name: Verify provenance, integrity and runtime envelope; extract
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          python3 -I "$BOT/bundle_verify.py" "$RUNNER_TEMP/bundle-in" "$RUNNER_TEMP/ecosystem-tool" "$TOOL_SHA"
+          echo "$RUNNER_TEMP/ecosystem-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Build documentation through Engels
+        working-directory: ${{ fromJSON(inputs.consumers)[0].path }}
+        run: |
+          unset ECOSYSTEM_TEMPLATE_ROOT
+          engels check sphinx --theme "${SPHINX_THEME%%=*}" 2>&1 | tee "$EVIDENCE/sphinx.log" | tail -n 20
+          test -s .ecosystem/sphinx/html/index.html || { echo '::error::Engels produced no documentation index'; exit 1; }
+          test ! -e .ecosystem/sphinx/html.pending && test ! -e .ecosystem/sphinx/html.previous \
+            || { echo '::error::documentation output is incomplete or a recovery copy'; exit 1; }
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ fromJSON(inputs.consumers)[0].path }}/.ecosystem/sphinx/html
+
+      - name: Upload documentation evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-docs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+

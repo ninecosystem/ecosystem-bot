@@ -85,7 +85,7 @@ set(SAMPLE_SDK_DEMO_DEMO_HEADERS
 set(SAMPLE_SDK_DEMO_DEMO_SOURCES
 )
 set(SAMPLE_SDK_DEMO_DEMO_RUNTIME_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/demo/src/main.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/app/src/main.cpp
 )
 add_library(value__api INTERFACE)
 
@@ -128,7 +128,7 @@ add_executable(demo__demo
 target_compile_features(demo__demo PRIVATE cxx_std_20)
 
 target_include_directories(demo__demo PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/demo/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/include
 )
 
 target_link_libraries(demo__demo PRIVATE
