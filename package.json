@@ -1,0 +1,11 @@
+{
+  "name": "ecosystem-bot",
+  "private": true,
+  "description": "Ecosystem GitHub Actions transport, evidence validation and reporting.",
+  "engines": {"node": ">=20"},
+  "scripts": {
+    "test": "node tests/run.cjs",
+    "test:installer": "node --test tests/installer_tests.cjs",
+    "deploy": "node tooling/deploy.cjs"
+  }
+}
