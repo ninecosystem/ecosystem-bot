@@ -1,0 +1,12 @@
+{
+  "id": "sample_sdk",
+  "description": "Shared library with an exported header-only dependency",
+  "facade": "demo:demo",
+  "install_artifacts": ["value:api", "value:library"],
+  "artifacts": [
+    {"id": "value:api", "kind": "interface_lib", "root": "core", "owns": ["unit"]},
+    {"id": "value:library", "kind": "shared_lib", "root": "core", "owns": ["scale"], "dependencies": ["value:api"]},
+    {"id": "demo:demo", "kind": "exe", "root": "demo", "dependencies": ["value:library"]},
+    {"id": "functional:tests", "kind": "exe", "root": "core", "entry": "tests/check.cpp", "dependencies": ["value:library"]}
+  ]
+}

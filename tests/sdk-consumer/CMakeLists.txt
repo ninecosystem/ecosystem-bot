@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(sdk_consumer LANGUAGES CXX)
+find_package(sample_sdk CONFIG REQUIRED)
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE sample_sdk::value__library sample_sdk::value__api)
+enable_testing()
+add_test(NAME relocated_shared_library COMMAND consumer)
