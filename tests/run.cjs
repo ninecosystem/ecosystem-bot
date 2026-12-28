@@ -18,7 +18,7 @@ const cases = [
   ['ci_change_cases.cjs', changes, ...common],
   ['ci_evidence_cases.cjs', evidence, ...common],
   ['ci_codeql_delta_cases.cjs', evidence, ...common],
-  ['ci_checks_delta_cases.cjs', evidence, ...common],
+  ['ci_checks_delta_cases.cjs', evidence, ...common, ...(modules ? [path.join(modules, 'tests.yml')] : [])],
   ['ci_publication_cases.cjs', evidence, ...common],
   ['ci_diagnostics_cases.cjs', diagnostics, evidence, engels],
 ];

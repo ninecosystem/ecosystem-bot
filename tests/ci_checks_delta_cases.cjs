@@ -15,8 +15,22 @@ const choose = (f, classification) => evidence.requiredScope({root: f.root, cont
   kind: 'checks', baseScope: 'full', binary: engels, classification});
 function prepare({root, write}) {
   write('docs/guide.md', '# Original\n');
-  // Installed/public CLI only; no private renderer or source import.
   execFileSync(marx, ['sync'], {cwd: root, stdio: 'pipe'});
+  // Native sync owns CMake. Test the shipped workflow in the native suite
+  // and the independent Bot rendering when running from this repository.
+  if (process.argv[4]) {
+    write('.github/workflows/tests.yml', fs.readFileSync(process.argv[4]));
+    for (const file of ['evidence.cjs', 'changes.cjs'])
+      write('.github/actions/select-ecosystem-ci/' + file,
+        fs.readFileSync(path.join(path.dirname(process.argv[2]), file)));
+  } else {
+    const {output} = require('../tooling/project.cjs').expected(root, engels);
+    for (const [file, contents] of output) write(file, contents);
+    // The setup-time matrix query initializes an empty build directory.
+    // Require it to be empty and start the PR check with no build tree.
+    const build = path.join(root, '.ecosystem/build');
+    if (fs.existsSync(build)) fs.rmdirSync(build);
+  }
 }
 function body(f, step, key, indentation = 10) {
   const text = fs.readFileSync(path.join(f.root, '.github/workflows/tests.yml'), 'utf8');
