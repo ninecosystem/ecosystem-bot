@@ -114,3 +114,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/sphinx"
           "$RUNNER_TEMP/sphinx/bin/pip" install sphinx breathe myst-parser sphinx-rtd-theme
           PATH="$RUNNER_TEMP/sphinx/bin:$PATH" "$ECOSYSTEM_TEST_HOST" --sphinx-integration
+
+      - name: Render the public Bot guide
+        run: |
+          mkdir "$RUNNER_TEMP/guide"
+          cp ecosystem-bot/README.md "$RUNNER_TEMP/guide/index.md"
+          "$RUNNER_TEMP/sphinx/bin/sphinx-build" -W -C -b html \
+            -D extensions=myst_parser -D html_theme=sphinx_rtd_theme -D project=Ecosystem-Bot \
+            -d "$RUNNER_TEMP/doctrees" "$RUNNER_TEMP/guide" "$RUNNER_TEMP/site"
+          test -s "$RUNNER_TEMP/site/index.html"
+
+      - name: Upload the Bot guide for GitHub Pages
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ runner.temp }}/site
+
+  pages:
+    needs: integration
+    permissions:
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/bot-ecosystem-pages.yml
+    with:
+      source-sha: ${{ github.sha }}
