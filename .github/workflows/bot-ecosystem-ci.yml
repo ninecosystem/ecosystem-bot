@@ -56,6 +56,10 @@ on:
           scanning: the analysis still has to complete and its SARIF is kept as evidence)
         type: string
         default: always
+      coverage:
+        description: Run native coverage and retain its reports with the consumer evidence
+        type: boolean
+        default: false
       pages:
         description: >-
           Build the first consumer's documentation with Engels after its checks pass and
@@ -370,6 +374,20 @@ jobs:
             bash -c "$RED_PROBE"
           fi
           phase ci engels check ci
+
+      - name: Verify native coverage
+        if: ${{ inputs.coverage }}
+        working-directory: ${{ matrix.consumer.path }}
+        run: |
+          unset ECOSYSTEM_TEMPLATE_ROOT
+          status=0
+          engels check coverage > "$EVIDENCE/coverage.log" 2>&1 || status=$?
+          tail -n 40 "$EVIDENCE/coverage.log"
+          case "$status" in
+            0) test -s .ecosystem/reports/coverage.json && test -s .ecosystem/reports/coverage.zip ;;
+            3) echo 'Coverage is unsupported for this project.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit "$status" ;;
+          esac
 
       - name: Consumer summary
         if: ${{ always() }}

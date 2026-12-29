@@ -17,6 +17,10 @@ project directory and `ENGELS_BINARY` to the public Engels executable.
 For an external consumer, set `thin_tool_repository` and `thin_tool_sha` in
 its `ecosystem.github.vars.json` to the native source repository and full
 commit ID. Set `thin_pages` to `none` for a project without Pages.
+Set `thin_pages` to `deploy` to publish a successful default-branch push.
+Set `thin_coverage` to `true` to run `engels check coverage` after native
+checks and save the reports as workflow evidence. Only exit code 3 marks
+coverage as unsupported.
 
 ```sh
 ref="ninecosystem/ecosystem-bot/.github/workflows/bot-ecosystem-ci.yml@$(git rev-parse HEAD)"

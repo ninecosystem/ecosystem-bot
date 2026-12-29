@@ -128,3 +128,23 @@ test('LLVM setup streams package diagnostics and propagates install failures', {
     assert.match(command, /Acquire::https::Timeout=30/);
   }
 });
+
+test('coverage requires both reports and propagates errors other than unsupported', t => {
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'coverage-'));
+  t.after(() => fs.rmSync(temp, {recursive: true, force: true}));
+  const body = jobs(fs.readFileSync(source, 'utf8')).consumer
+    .split('      - name: Verify native coverage\n')[1].split('      - name:')[0];
+  const script = body.split('        run: |\n')[1];
+  const run = code => spawnSync('bash', ['-e', '-c', 'engels() { return ' + code + '; }\n' + script], {
+    cwd: temp, env: {...process.env, EVIDENCE: temp, GITHUB_STEP_SUMMARY: path.join(temp, 'summary')},
+  }).status;
+  assert.equal(run(3), 0);
+  assert.equal(run(5), 5);
+  assert.notEqual(run(0), 0);
+  const reports = path.join(temp, '.ecosystem/reports');
+  fs.mkdirSync(reports, {recursive: true});
+  fs.writeFileSync(path.join(reports, 'coverage.json'), '{}');
+  assert.notEqual(run(0), 0);
+  fs.writeFileSync(path.join(reports, 'coverage.zip'), 'archive');
+  assert.equal(run(0), 0);
+});

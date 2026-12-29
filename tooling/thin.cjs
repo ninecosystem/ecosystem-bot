@@ -31,6 +31,8 @@ function choices(project) {
   const file = path.join(project, 'ecosystem.github.vars.json');
   const values = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   const apt = values.thin_apt_packages ?? '';
+  const coverage = values.thin_coverage ?? false;
+  if (typeof coverage !== 'boolean') fail('invalid thin_coverage');
   const red = values.thin_red_probe ?? '';
   // Pages: 'deploy' (reusable docs + Pages deployment), 'none' (the project
   // publishes no Pages) or unset (the legacy Pages workflow stays in place).
@@ -48,7 +50,7 @@ function choices(project) {
   if (!['always', 'never'].includes(codeqlUpload)) fail('invalid thin_codeql_upload');
   if (typeof apt !== 'string' || !/^[a-z0-9+.\- ]*$/.test(apt)) fail('invalid thin_apt_packages');
   if (typeof red !== 'string' || /[\x00-\x1f\x7f]/.test(red) || red.includes('{{')) fail('invalid thin_red_probe');
-  return {apt, red, pages, toolRepository, toolSha, codeqlUpload};
+  return {apt, red, pages, coverage, toolRepository, toolSha, codeqlUpload};
 }
 
 function plan(projectArgument, engels, options) {
@@ -61,7 +63,7 @@ function plan(projectArgument, engels, options) {
   const events = options.events || 'standard';
   if (!['standard', 'dispatch'].includes(events)) fail('invalid --events');
   const name = identity(project, engels);
-  const {apt, red, pages, toolRepository, toolSha, codeqlUpload} = choices(project);
+  const {apt, red, pages, coverage, toolRepository, toolSha, codeqlUpload} = choices(project);
   const consumers = JSON.stringify([{name: name.replace(/_/g, '-'), path: path.relative(root, project) || '.', apt, red_probe: red}]);
   const dispatch = events === 'dispatch';
   // A project nested in a larger repository reacts only to its own tree and
@@ -91,6 +93,7 @@ function plan(projectArgument, engels, options) {
         + `    with:\n      source-sha: ${dispatch ? '${{ inputs.source_sha }}' : '${{ github.event.pull_request.head.sha || github.sha }}'}\n`
       : '',
     pages_input: (pages === 'deploy' ? '      pages: true\n' : '')
+      + (coverage ? '      coverage: true\n' : '')
       + (toolRepository ? `      tool-repository: ${toolRepository}\n      tool-sha: ${toolSha}\n` : '')
       + (codeqlUpload === 'never' ? '      codeql-upload: never\n' : ''),
   };

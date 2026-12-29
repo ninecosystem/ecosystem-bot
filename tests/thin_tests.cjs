@@ -25,6 +25,16 @@ function workspace(vars) {
   return {root, project, engels};
 }
 
+test('only an explicit coverage flag requests native coverage', () => {
+  for (const setting of [true, false, undefined]) {
+    const {project, engels} = workspace({thin_coverage: setting});
+    const {contents} = integrate('render', project, engels, {workflow: ref});
+    assert.equal(contents.includes('      coverage: true\n'), setting === true);
+  }
+  const {project, engels} = workspace({thin_coverage: 'false'});
+  assert.throws(() => integrate('render', project, engels, {workflow: ref}), /thin_coverage/);
+});
+
 test('standalone project gets one pinned caller with project identity', () => {
   const {project, engels} = workspace({thin_apt_packages: 'libgtest-dev'});
   const result = integrate('install', project, engels, {workflow: ref});
